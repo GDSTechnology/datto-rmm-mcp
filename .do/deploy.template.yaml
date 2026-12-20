@@ -25,7 +25,8 @@ spec:
     - key: NODE_ENV
       value: "production"
       scope: RUN_TIME
-    # HTTP startup refuses to listen without this. Generate with
+    # Set this to require signed X-Gateway-S2S requests (GDS fork: without it
+    # S2S is off and a WARNING is logged). Generate with
     # `openssl rand -hex 32`. A known placeholder is rejected.
     - key: CONDUIT_S2S_SECRET
       type: SECRET

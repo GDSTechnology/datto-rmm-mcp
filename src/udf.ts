@@ -1,4 +1,4 @@
-import type { UdfUpdateRequest } from "@wyre-ai/node-datto-rmm";
+import type { UdfUpdateRequest } from "@gdstechnology/node-datto-rmm";
 import { DEVICE_UID_RE } from "./device-jobs.js";
 
 /** The Datto RMM v2 `Udf` request schema defines udf1 through udf3000. */

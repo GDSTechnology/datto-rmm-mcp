@@ -6,14 +6,17 @@
  * It accepts credentials via environment variables from the MCP Gateway.
  * Supports both stdio (default) and HTTP (StreamableHTTP) transports.
  *
- * HTTP transport refuses to start unless CONDUIT_S2S_SECRET is a real
- * secret. A known placeholder is rejected. MCP_ALLOW_INSECURE_DEV=1 is a
- * local-only escape hatch: it logs a warning, skips X-Gateway-S2S, and
- * binds 127.0.0.1 only. A non-loopback MCP_HTTP_HOST is refused in that
- * mode. A configured secret still honors MCP_HTTP_HOST and otherwise
- * binds 0.0.0.0, so container deploys are unchanged. Gateway mode never
- * falls back to DATTO_* env credentials. /health stays unauthenticated.
- * stdio does not use S2S auth.
+ * HTTP S2S authentication (GDS fork: conditional, see CHANGELOG.GDS.md):
+ * - CONDUIT_S2S_SECRET set: enforced exactly as upstream. A known
+ *   placeholder refuses to start, and every /mcp request must carry a valid
+ *   X-Gateway-S2S header before any credential is read.
+ * - CONDUIT_S2S_SECRET unset or empty: the server starts, logs one WARNING
+ *   and does not check X-Gateway-S2S. Keep the host port reachable only by
+ *   trusted callers (bind it to 127.0.0.1 on the host).
+ * Either way the listener binds MCP_HTTP_HOST (default 0.0.0.0) and an
+ * explicit AUTH_MODE wins (default env). Gateway mode never falls back to
+ * DATTO_* env credentials. /health stays unauthenticated. stdio does not
+ * use S2S auth.
  */
 
 import { createServer, IncomingMessage, ServerResponse, Server as HttpServer } from "node:http";
@@ -45,43 +48,20 @@ const KNOWN_PLACEHOLDER_SECRETS = new Set([
   "s2s-secret",
 ]);
 
-const MISSING_S2S_SECRET_ERROR =
-  "Refusing to start HTTP transport: CONDUIT_S2S_SECRET is empty. " +
-  "Set CONDUIT_S2S_SECRET to the gateway-provisioned secret (openssl rand -hex 32), " +
-  "or set MCP_ALLOW_INSECURE_DEV=1 for local development only.";
-
 const PLACEHOLDER_S2S_SECRET_ERROR =
   "Refusing to start HTTP transport: CONDUIT_S2S_SECRET is a known placeholder. " +
   "Generate a secret with `openssl rand -hex 32` and set CONDUIT_S2S_SECRET to that value.";
-
-const INSECURE_DEV_WARNING =
-  "SECURITY WARNING: CONDUIT_S2S_SECRET is unset and MCP_ALLOW_INSECURE_DEV=1. " +
-  "HTTP /mcp is starting with service-to-service authentication DISABLED, bound to 127.0.0.1 only. " +
-  "Local development only; do not expose this port.";
-
-const LOOPBACK_HOST = "127.0.0.1";
 
 function headerValue(value: string | string[] | undefined): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-/** 127.0.0.0/8, localhost, and IPv6 loopback. Anything else is refused in insecure-dev. */
-function isLoopbackHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase();
-  if (normalized === "localhost" || normalized === "::1" || normalized === "[::1]") return true;
-  const bare = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
-  const parts = bare.split(".");
-  if (parts.length !== 4) return false;
-  if (parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
-  return parts[0] === "127";
-}
-
 /**
  * Secret for X-Gateway-S2S on /mcp. Read at HTTP startup, not module load.
- * Empty or a known placeholder is fail-closed: the process exits unless the
- * secret is empty AND MCP_ALLOW_INSECURE_DEV=1. A placeholder never counts
- * as set, including when the dev flag is present. The secret value is never
- * written to logs.
+ * A known placeholder is refused, as upstream: the process exits. Unset or
+ * empty returns "" and S2S enforcement is off (GDS fork: conditional S2S);
+ * startHttpTransport logs one WARNING for that case. The secret value is
+ * never written to logs.
  */
 function resolveHttpS2sSecret(): string {
   const secret = (process.env.CONDUIT_S2S_SECRET ?? "").trim();
@@ -89,37 +69,12 @@ function resolveHttpS2sSecret(): string {
     console.error(PLACEHOLDER_S2S_SECRET_ERROR);
     process.exit(1);
   }
-  if (secret) return secret;
-
-  if (process.env.MCP_ALLOW_INSECURE_DEV === "1") {
-    console.error(INSECURE_DEV_WARNING);
-    return "";
-  }
-
-  console.error(MISSING_S2S_SECRET_ERROR);
-  process.exit(1);
+  return secret;
 }
 
-/**
- * Bind address. A real secret keeps honoring MCP_HTTP_HOST, and an unset
- * host stays on 0.0.0.0 so container deploys (the image sets 0.0.0.0) do
- * not change. No secret is only reachable via MCP_ALLOW_INSECURE_DEV=1,
- * which forces 127.0.0.1. A non-loopback host in that mode refuses to start.
- */
-function resolveHttpBindHost(s2sSecret: string): string {
-  const configured = (process.env.MCP_HTTP_HOST ?? "").trim();
-  if (s2sSecret) {
-    return configured || "0.0.0.0";
-  }
-  if (configured === "" || isLoopbackHost(configured)) {
-    return LOOPBACK_HOST;
-  }
-  console.error(
-    "Refusing to start HTTP transport: MCP_ALLOW_INSECURE_DEV=1 without CONDUIT_S2S_SECRET " +
-      `only binds 127.0.0.1. MCP_HTTP_HOST=${configured} is not loopback. ` +
-      "Unset MCP_HTTP_HOST or set it to 127.0.0.1.",
-  );
-  process.exit(1);
+/** Bind address: MCP_HTTP_HOST, else 0.0.0.0, with or without a secret. */
+function resolveHttpBindHost(): string {
+  return (process.env.MCP_HTTP_HOST ?? "").trim() || "0.0.0.0";
 }
 
 // ---------------------------------------------------------------------------
@@ -146,7 +101,7 @@ let httpServer: HttpServer | undefined;
 export async function startHttpTransport(): Promise<HttpServer> {
   const s2sSecret = resolveHttpS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
-  const host = resolveHttpBindHost(s2sSecret);
+  const host = resolveHttpBindHost();
   const authMode = process.env.AUTH_MODE || "env";
   const isGatewayMode = authMode === "gateway";
 
@@ -167,7 +122,7 @@ export async function startHttpTransport(): Promise<HttpServer> {
 
     // MCP endpoint — stateless: fresh server + transport per request
     if (url.pathname === "/mcp") {
-      // Empty s2sSecret is only reachable when MCP_ALLOW_INSECURE_DEV=1.
+      // Empty s2sSecret means CONDUIT_S2S_SECRET is unset (GDS: conditional S2S).
       // A configured secret is always enforced, before credential extraction.
       if (s2sSecret && !verifyS2sHeader(headerValue(req.headers[S2S_HEADER]), s2sSecret)) {
         res.writeHead(401, { "Content-Type": "application/json" });
@@ -261,6 +216,17 @@ export async function startHttpTransport(): Promise<HttpServer> {
       console.error(`Datto RMM MCP server listening on http://${host}:${port}/mcp`);
       console.error(`Health check available at http://${host}:${port}/health`);
       console.error(`Authentication mode: ${isGatewayMode ? "gateway (header-based)" : "env (environment variables)"}`);
+      if (s2sSecret) {
+        console.error("S2S enforcement: ON (every /mcp request must carry a valid X-Gateway-S2S header)");
+      } else {
+        // GDS fork: S2S is conditional. kvm1's callers (n8n, the OpenAI tunnel
+        // client) cannot sign X-Gateway-S2S, so the image runs without the
+        // secret and its host port is bound to 127.0.0.1 only.
+        console.error(
+          `WARNING: CONDUIT_S2S_SECRET is not set, so S2S enforcement is OFF: /mcp accepts unsigned requests on ${host}:${port}. ` +
+            "Keep this port reachable only from trusted callers (bind it to 127.0.0.1 on the host), or set CONDUIT_S2S_SECRET to require signed requests."
+        );
+      }
       resolve();
     });
   });

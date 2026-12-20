@@ -1,5 +1,5 @@
 {
-  "name": "@wyre-ai/datto-rmm-mcp",
+  "name": "@gdstechnology/datto-rmm-mcp",
   "version": "1.3.4",
   "description": "Datto RMM MCP server for Claude",
   "type": "module",
@@ -11,21 +11,25 @@
   "files": [
     "dist"
   ],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "build": "tsc",
+    "build": "npm run build:packages && tsc",
     "build:ui": "vite build && node scripts/embed-ui.mjs",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "lint": "eslint src",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "typecheck": "npm run build:packages && tsc --noEmit",
+    "test": "npm run build:packages && vitest run && npm test --workspaces --if-present",
     "test:watch": "vitest",
     "pack:mcpb": "node scripts/pack-mcpb.js",
-    "validate:mcpb": "mcpb validate manifest.json"
+    "validate:mcpb": "mcpb validate manifest.json",
+    "build:packages": "npm run build --workspaces --if-present"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/WYRE-AI/datto-rmm-mcp.git"
+    "url": "git+https://github.com/GDSTechnology/datto-rmm-mcp.git"
   },
   "keywords": [
     "mcp",
@@ -37,12 +41,12 @@
   "author": "Wyre Technology",
   "license": "Apache-2.0",
   "bugs": {
-    "url": "https://github.com/WYRE-AI/datto-rmm-mcp/issues"
+    "url": "https://github.com/GDSTechnology/datto-rmm-mcp/issues"
   },
-  "homepage": "https://github.com/WYRE-AI/datto-rmm-mcp#readme",
+  "homepage": "https://github.com/GDSTechnology/datto-rmm-mcp#readme",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.31.0",
-    "@wyre-ai/node-datto-rmm": "^1.1.0"
+    "@gdstechnology/node-datto-rmm": "^1.1.0",
+    "@modelcontextprotocol/sdk": "^1.31.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -63,7 +67,5 @@
   "engines": {
     "node": ">=22.0.0"
   },
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
-  }
+  "private": true
 }

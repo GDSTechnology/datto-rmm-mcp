@@ -8,7 +8,7 @@
  *   GET /v2/activity-logs?categories=job&entities=device&from=..&until=..
  *       &order=desc&size=..&searchQuery=device.uid : "<uid>"
  *
- * The published `@wyre-ai/node-datto-rmm@1.1.0` SDK has an `activityLogs`
+ * The published `@wyre-ai/node-datto-rmm@1.1.0` SDK (vendored here as `@gdstechnology/node-datto-rmm`) has an `activityLogs`
  * resource, but it sends parameter names the API doesn't document (`startDate`,
  * `deviceUid`, `max`) and drops `categories`, `from` and `searchQuery`, so this
  * calls the endpoint directly through `dattoApiGet` (see patches.ts).

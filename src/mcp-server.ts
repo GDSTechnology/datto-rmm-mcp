@@ -23,7 +23,7 @@ import {
   type Device,
   type Platform,
   type QuickJobRequest,
-} from "@wyre-ai/node-datto-rmm";
+} from "@gdstechnology/node-datto-rmm";
 import { elicitSelection } from "./utils/elicitation.js";
 import {
   ALERT_CARD_META,
@@ -229,7 +229,7 @@ export async function findDevicesByHostname(
 // ---------------------------------------------------------------------------
 
 /**
- * The published `@wyre-ai/node-datto-rmm@1.1.0` `Component` type is a
+ * The published `@gdstechnology/node-datto-rmm@1.1.0` `Component` type is a
  * good-faith guess at the `GET /v2/account/components` response shape, not
  * a verified spec. Confirmed live against a real account (2026-09-26,
  * `GET /account/components?max=250`, 250+ components inspected): every
@@ -307,7 +307,7 @@ function toComponentMatch(component: Component): ComponentMatch {
 /**
  * The correct `POST/PUT .../device/{uid}/quickjob` request body, verified
  * empirically against the live Datto RMM API (2026-09-14). The API rejects
- * the flat shape the published `@wyre-ai/node-datto-rmm@1.1.0` types declare
+ * the flat shape the published `@gdstechnology/node-datto-rmm@1.1.0` types declare
  * (`{ jobName, componentUid, variables }`) with HTTP 400
  * `{"errorMessage":"Failed to read request"}` — it never parses and no job
  * is created. It requires `componentUid` and `variables` nested under
@@ -320,7 +320,7 @@ function toComponentMatch(component: Component): ComponentMatch {
  * nested shape works at runtime today even though the library's exported
  * `QuickJobRequest` type is still the wrong flat one. A fix to the library
  * itself is pending upstream but not yet published. Once
- * `@wyre-ai/node-datto-rmm` publishes the corrected type, remove this local
+ * `@gdstechnology/node-datto-rmm` publishes the corrected type, remove this local
  * interface and the `as unknown as QuickJobRequest` cast at the call site
  * below — do NOT "simplify" the payload back to the flat shape, it will
  * start failing against the real API again.

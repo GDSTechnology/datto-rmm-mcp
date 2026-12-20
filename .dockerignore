@@ -31,3 +31,7 @@ vitest.config.ts
 docker-compose.yml
 wrangler.json
 .do
+# GDS: workspace packages (packages/*) build inside the image
+**/node_modules
+**/dist
+!packages/*/LICENSE

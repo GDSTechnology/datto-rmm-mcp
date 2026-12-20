@@ -4,24 +4,24 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 
 ## One-Click Deployment
 
-> [!IMPORTANT]
-> **Before you click:** this server depends on `@wyre-ai/node-datto-rmm`,
-> which is hosted on the **GitHub Packages** npm registry. GitHub Packages has no
-> anonymous access — even though the package is public, every `npm install` needs a
-> token. The cloud builder runs `npm install` for you, so you must give it one, or
-> the build fails with `npm error 401 Unauthorized ... npm.pkg.github.com`.
+> [!NOTE]
+> **GDS Technology fork.** This is GDSTechnology/datto-rmm-mcp, our own copy of
+> [WYRE-AI/datto-rmm-mcp](https://github.com/WYRE-AI/datto-rmm-mcp) (Apache-2.0),
+> tracking upstream `main` as of `b540bb9` (it includes #95, #99, #101, #107, #118, #119,
+> #120 and #123, so the new tools `datto_list_device_jobs` and `datto_set_device_udf`).
+> How it differs from upstream is in [CHANGELOG.GDS.md](CHANGELOG.GDS.md). In short:
 >
-> 1. Create a GitHub **Personal Access Token** with the `read:packages` scope
->    ([classic token](https://github.com/settings/tokens/new?scopes=read:packages&description=datto-rmm-mcp%20deploy)).
->    Any GitHub account works — you do **not** need to be a member of the
->    `wyre-technology` org to read its public packages.
-> 2. Add it as a build variable when prompted by the deploy flow:
->    - **Cloudflare Workers** → set a build variable named **`NODE_AUTH_TOKEN`** to your PAT
->      (Workers → Settings → Build → Variables and Secrets).
->    - **DigitalOcean App Platform** → set an encrypted env var named **`GITHUB_TOKEN`**
->      with scope **Build Time** to your PAT (the `.do/deploy.template.yaml` already declares it).
->      Also set a runtime secret **`CONDUIT_S2S_SECRET`** (`openssl rand -hex 32`).
->      HTTP exits if that value is missing or a known placeholder.
+> - **No private registry.** The Datto RMM client is vendored as the workspace package
+>   [`packages/node-datto-rmm`](packages/node-datto-rmm) (from WYRE-AI/node-datto-rmm v1.1.0,
+>   Apache-2.0), so `npm ci` and `docker build` need only the public npm registry and no token.
+> - **S2S is conditional.** With `CONDUIT_S2S_SECRET` set, every `/mcp` request must carry a
+>   valid `X-Gateway-S2S: t=<unix>,v1=<hex>` header (HMAC-SHA256) and a known placeholder
+>   refuses to start, as upstream (#95). With it unset or empty, the server starts without S2S,
+>   binds `MCP_HTTP_HOST` (default `0.0.0.0`) and logs one warning. Upstream's
+>   `MCP_ALLOW_INSECURE_DEV` is not used. Bind the host port to `127.0.0.1` in that case.
+> - **Image:** `ghcr.io/gdstechnology/datto-rmm-mcp`, built with `scripts/build-image.sh`.
+>
+> The one-click deploy buttons below point at upstream and are kept for reference only.
 
 [![Deploy to DO](https://www.deploytodo.com/do-btn-blue.svg)](https://cloud.digitalocean.com/apps/new?repo=https://github.com/WYRE-AI/datto-rmm-mcp/tree/main)
 
@@ -74,20 +74,14 @@ forged or made to corrupt the name.
 
 ### Local Development
 
-This server's `@wyre-technology/*` dependencies live on the **GitHub Packages** npm
-registry, which requires a token even for public packages. Authenticate once, then install:
+All dependencies come from the public npm registry; the Datto RMM client is the
+workspace package `packages/node-datto-rmm`, built first by `npm run build`:
 
 ```bash
-# Authenticate npm to GitHub Packages (token needs the read:packages scope)
-export NODE_AUTH_TOKEN=$(gh auth token)   # or a PAT with read:packages
-
-npm install
+npm ci
 npm run build
 npm start
 ```
-
-The repo's `.npmrc` already points the `@wyre-technology` scope at GitHub Packages and
-reads the token from `NODE_AUTH_TOKEN`, so no further config is needed.
 
 ## Configuration
 
@@ -99,15 +93,14 @@ Copy [`.env.example`](.env.example). Stdio and `AUTH_MODE=env` read vendor crede
 | `DATTO_API_SECRET` | For stdio and `AUTH_MODE=env` | Datto RMM API secret |
 | `DATTO_PLATFORM` | No | API platform: `pinotage`, `merlot`, `concord` (default), `vidal`, `zinfandel`, or `syrah` |
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http` |
-| `AUTH_MODE` | No | `env` (image default) or `gateway` (Compose default). Gateway mode requires `X-Datto-API-Key` and `X-Datto-API-Secret` on each `/mcp` request and never falls back to `DATTO_*`. `env` uses those variables only after S2S auth succeeds. |
-| `CONDUIT_S2S_SECRET` | Yes for HTTP | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `placeholder`, `your-s2s-secret`, `replace-with-a-real-secret`, and the other example values in code). Compose will not start without it. Never commit a real value. Generate one with `openssl rand -hex 32`. |
-| `MCP_ALLOW_INSECURE_DEV` | No | Set to exactly `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning and does not enforce `X-Gateway-S2S`. The listener is forced to `127.0.0.1`. A non-loopback `MCP_HTTP_HOST` (including `0.0.0.0`) refuses to start. A known placeholder still refuses to start; unset the secret to use this bypass. |
-| `MCP_HTTP_HOST` | No | Bind address when `MCP_TRANSPORT=http`. With a real `CONDUIT_S2S_SECRET`, this is honored and defaults to `0.0.0.0` when unset, so container deploys stay unchanged. The container image sets `0.0.0.0`. |
+| `AUTH_MODE` | No | `env` (image default) or `gateway` (Compose default). Gateway mode requires `X-Datto-API-Key` and `X-Datto-API-Secret` on each `/mcp` request and never falls back to `DATTO_*`. `env` uses those variables only after S2S auth succeeds (when S2S is on). |
+| `CONDUIT_S2S_SECRET` | No (GDS fork) | Service-to-service secret. **Set:** every `/mcp` request needs a valid `X-Gateway-S2S`, and the HTTP server logs an error and exits non-zero when the value is a known placeholder (`changeme`, `placeholder`, `your-s2s-secret`, `replace-with-a-real-secret`, and the other example values in code). **Unset or empty:** HTTP starts with one `WARNING` and no S2S check; keep the port reachable only by trusted callers. The gateway-mode Compose service will not start without it. Never commit a real value. Generate one with `openssl rand -hex 32`. |
+| `MCP_HTTP_HOST` | No | Bind address when `MCP_TRANSPORT=http`, honored with or without `CONDUIT_S2S_SECRET`. Defaults to `0.0.0.0`. The container image sets `0.0.0.0`. |
 | `MCP_HTTP_PORT` | No | HTTP port. Defaults to `8080`. |
 
 `/health` stays unauthenticated and does not read credentials. The stdio transport does not use `CONDUIT_S2S_SECRET`.
 
-When used with the MCP Gateway in single-tenant `AUTH_MODE=env`, credentials may also be injected via `X_API_KEY` and `X_API_SECRET` environment variables. That path still requires a valid `X-Gateway-S2S` header on HTTP.
+When used with the MCP Gateway in single-tenant `AUTH_MODE=env`, credentials may also be injected via `X_API_KEY` and `X_API_SECRET` environment variables. That path still requires a valid `X-Gateway-S2S` header on HTTP when `CONDUIT_S2S_SECRET` is set.
 
 ### HTTP authentication
 
@@ -163,7 +156,7 @@ run anything are never annotated as read-only.
 
 ### Use the prebuilt image (no build, no token)
 
-The image listens on `0.0.0.0` inside the container (`MCP_HTTP_HOST`) and defaults to `AUTH_MODE=env`. Publish the port on loopback and pass the S2S secret. HTTP refuses to start when `CONDUIT_S2S_SECRET` is empty or a known placeholder.
+The image listens on `0.0.0.0` inside the container (`MCP_HTTP_HOST`) and defaults to `AUTH_MODE=env`. Publish the port on loopback. Pass `CONDUIT_S2S_SECRET` to require signed requests; a known placeholder refuses to start. Without it (GDS fork) HTTP starts with one warning and no S2S check. This fork's image is `ghcr.io/gdstechnology/datto-rmm-mcp`; the commands below still show upstream's.
 
 ```bash
 docker pull ghcr.io/wyre-ai/datto-rmm-mcp:latest
@@ -197,14 +190,12 @@ CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" docker compose up
 
 ### Build from source
 
-The build installs `@wyre-ai/node-datto-rmm` from GitHub Packages, which
-requires a token even though the package is public (see
-[One-Click Deployment](#one-click-deployment)). The `Dockerfile` takes it as the
-`GITHUB_TOKEN` build arg — omit it and the build fails at `npm ci` with
-`npm error 401 Unauthorized ... npm.pkg.github.com`:
+No token is needed. For a traceable image (version, commit and build date baked in,
+tagged `:<version>` and `:<short-sha>`), use `scripts/build-image.sh`, which refuses a
+dirty tree. A plain build works too:
 
 ```bash
-docker build --build-arg GITHUB_TOKEN=$(gh auth token) -t datto-rmm-mcp .
+docker build --platform linux/amd64 -t datto-rmm-mcp .
 
 docker run \
   -e CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" \
@@ -215,19 +206,15 @@ docker run \
   datto-rmm-mcp
 ```
 
-The token is written to a temporary `.npmrc` that is deleted in the same layer, so
-it is never baked into the image.
-
 > [!NOTE]
 > The image defaults to `MCP_TRANSPORT=http` on port 8080. Publish it on loopback
 > (`-p 127.0.0.1:8080:8080`) unless a proxy sits in front. Health check:
-> `curl http://127.0.0.1:8080/health` (no credentials). HTTP will not start until
-> `CONDUIT_S2S_SECRET` is a real secret.
+> `curl http://127.0.0.1:8080/health` (no credentials).
 
-Local HTTP without a secret is development-only. It binds `127.0.0.1` and logs a warning. A non-loopback `MCP_HTTP_HOST` makes startup exit:
+Local HTTP without a secret (GDS fork) starts with one warning and no S2S check. Bind it to loopback:
 
 ```bash
-MCP_TRANSPORT=http MCP_ALLOW_INSECURE_DEV=1 npm start
+MCP_TRANSPORT=http MCP_HTTP_HOST=127.0.0.1 npm start
 ```
 
 ## License

@@ -1,10 +1,10 @@
 /**
  * HTTP transport fails closed (CWE-306).
  *
- * Startup refuses to listen when CONDUIT_S2S_SECRET is empty or a known
- * placeholder, unless MCP_ALLOW_INSECURE_DEV=1 (empty secret only). That
- * bypass forces 127.0.0.1 and refuses a non-loopback MCP_HTTP_HOST.
- * A real secret still honors MCP_HTTP_HOST and otherwise binds 0.0.0.0.
+ * Startup refuses to listen when CONDUIT_S2S_SECRET is a known placeholder.
+ * GDS fork: an unset or empty secret starts with one WARNING and no S2S
+ * check, binding MCP_HTTP_HOST (default 0.0.0.0); MCP_ALLOW_INSECURE_DEV is
+ * not used. A real secret is enforced on every /mcp request.
  * Gateway-mode /mcp requests without vendor credential headers are 401
  * and must not consult process.env credentials.
  */
@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 const dattoClientMock = vi.hoisted(() => vi.fn());
 
-vi.mock("@wyre-ai/node-datto-rmm", () => ({
+vi.mock("@gdstechnology/node-datto-rmm", () => ({
   DattoRmmClient: vi.fn().mockImplementation(function (options: unknown) {
     dattoClientMock(options);
     return {
@@ -165,38 +165,48 @@ function resetEnv(): void {
 }
 
 describe("HTTP startup", () => {
-  it("refuses to start when CONDUIT_S2S_SECRET is empty", async () => {
+  // GDS fork: S2S is conditional. With CONDUIT_S2S_SECRET unset or empty the
+  // server starts with one WARNING, does not check X-Gateway-S2S and binds
+  // MCP_HTTP_HOST (default 0.0.0.0). Upstream's MCP_ALLOW_INSECURE_DEV is
+  // not used. See CHANGELOG.GDS.md.
+  it("starts with one WARNING and binds 0.0.0.0 when CONDUIT_S2S_SECRET is unset", async () => {
     resetEnv();
+    delete process.env.MCP_HTTP_HOST;
     const logs = captureStderr();
     const exitSpy = mockExit();
 
-    await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
-    expect(exitSpy).toHaveBeenCalledWith(1);
+    const server = await listen();
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(server.address).toBe("0.0.0.0");
     const text = logs.text();
-    expect(text).toContain("Refusing to start HTTP transport");
-    expect(text).toContain("CONDUIT_S2S_SECRET is empty");
-    expect(text).not.toContain(S2S_SECRET);
+    expect(text.match(/WARNING/g)).toHaveLength(1);
+    expect(text).toContain("CONDUIT_S2S_SECRET is not set");
+    expect(text).toContain("S2S enforcement is OFF");
+    expect(text).not.toContain("Refusing to start");
   });
 
-  it("refuses a whitespace-only secret", async () => {
+  it("treats a whitespace-only secret as unset", async () => {
     resetEnv();
     process.env.CONDUIT_S2S_SECRET = "   ";
     const logs = captureStderr();
-    mockExit();
+    const exitSpy = mockExit();
 
-    await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
-    expect(logs.text()).toContain("CONDUIT_S2S_SECRET is empty");
+    await listen();
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(logs.text()).toContain("S2S enforcement is OFF");
   });
 
-  it("still refuses when MCP_ALLOW_INSECURE_DEV is not exactly 1", async () => {
+  it("ignores MCP_ALLOW_INSECURE_DEV and honors a non-loopback MCP_HTTP_HOST without a secret", async () => {
     resetEnv();
-    process.env.MCP_ALLOW_INSECURE_DEV = "true";
+    process.env.MCP_ALLOW_INSECURE_DEV = "1";
+    process.env.MCP_HTTP_HOST = "0.0.0.0";
     const logs = captureStderr();
-    mockExit();
+    const exitSpy = mockExit();
 
-    await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
-    expect(logs.text()).toContain("Refusing to start HTTP transport");
-    expect(logs.text()).toContain("CONDUIT_S2S_SECRET is empty");
+    const server = await listen();
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(server.address).toBe("0.0.0.0");
+    expect(logs.text()).not.toContain("MCP_ALLOW_INSECURE_DEV");
   });
 
   it.each(["changeme", "  Your-S2S-Secret  ", "replace-with-a-real-secret"])(
@@ -217,69 +227,6 @@ describe("HTTP startup", () => {
     },
   );
 
-  it("refuses a placeholder even when MCP_ALLOW_INSECURE_DEV=1", async () => {
-    resetEnv();
-    process.env.CONDUIT_S2S_SECRET = "changeme";
-    process.env.MCP_ALLOW_INSECURE_DEV = "1";
-    const logs = captureStderr();
-    mockExit();
-
-    await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
-    expect(logs.text()).toContain("known placeholder");
-    expect(logs.text()).not.toContain("changeme");
-  });
-
-  it("allows startup with a warning and binds 127.0.0.1 when MCP_ALLOW_INSECURE_DEV=1", async () => {
-    resetEnv();
-    delete process.env.MCP_HTTP_HOST;
-    process.env.MCP_ALLOW_INSECURE_DEV = "1";
-    const logs = captureStderr();
-    const exitSpy = mockExit();
-
-    const server = await listen();
-    expect(exitSpy).not.toHaveBeenCalled();
-    expect(server.address).toBe("127.0.0.1");
-    const text = logs.text();
-    expect(text).toContain("SECURITY WARNING");
-    expect(text).toContain("CONDUIT_S2S_SECRET");
-    expect(text).toContain("MCP_ALLOW_INSECURE_DEV=1");
-    expect(text).toContain("127.0.0.1");
-    expect(text).not.toContain(S2S_SECRET);
-  });
-
-  it("forces 127.0.0.1 when the dev bypass host is localhost", async () => {
-    resetEnv();
-    process.env.MCP_ALLOW_INSECURE_DEV = "1";
-    process.env.MCP_HTTP_HOST = "localhost";
-    const logs = captureStderr();
-    mockExit();
-
-    const server = await listen();
-    expect(server.address).toBe("127.0.0.1");
-    expect(logs.text()).toContain("SECURITY WARNING");
-    expect(logs.text()).toContain("127.0.0.1");
-  });
-
-  it.each(["0.0.0.0", "10.1.2.3"])(
-    "refuses the dev bypass when MCP_HTTP_HOST is %s",
-    async (host) => {
-      resetEnv();
-      process.env.MCP_ALLOW_INSECURE_DEV = "1";
-      process.env.MCP_HTTP_HOST = host;
-      const logs = captureStderr();
-      const exitSpy = mockExit();
-
-      await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
-      expect(exitSpy).toHaveBeenCalledWith(1);
-      const text = logs.text();
-      expect(text).toContain("Refusing to start HTTP transport");
-      expect(text).toContain("MCP_ALLOW_INSECURE_DEV");
-      expect(text).toContain("127.0.0.1");
-      expect(text).toContain(`MCP_HTTP_HOST=${host}`);
-      expect(text).not.toContain(S2S_SECRET);
-    },
-  );
-
   it("honors a non-loopback MCP_HTTP_HOST when CONDUIT_S2S_SECRET is set", async () => {
     resetEnv();
     process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
@@ -289,7 +236,8 @@ describe("HTTP startup", () => {
 
     const server = await listen();
     expect(server.address).toBe("0.0.0.0");
-    expect(logs.text()).not.toContain("not loopback");
+    expect(logs.text()).toContain("S2S enforcement: ON");
+    expect(logs.text()).not.toContain("WARNING");
     expect(logs.text()).not.toContain(S2S_SECRET);
   });
 
@@ -301,6 +249,53 @@ describe("HTTP startup", () => {
 
     const server = await listen();
     expect(server.address).toBe("0.0.0.0");
+  });
+});
+
+describe("HTTP /mcp without CONDUIT_S2S_SECRET (GDS conditional S2S)", () => {
+  it("accepts unsigned requests in AUTH_MODE=env and uses the env credentials", async () => {
+    resetEnv();
+    process.env.AUTH_MODE = "env";
+    process.env.DATTO_API_KEY = "dummy-env-key";
+    process.env.DATTO_API_SECRET = "dummy-env-secret";
+    captureStderr();
+    mockExit();
+    const { port } = await listen();
+
+    const response = await sendHttp({
+      port,
+      method: "POST",
+      path: "/mcp",
+      headers: mcpHeaders(),
+      body: sitesCall,
+    });
+
+    expect(response.status).toBe(200);
+    expect(dattoClientMock).toHaveBeenCalledWith(
+      expect.objectContaining({ apiKey: "dummy-env-key", apiSecretKey: "dummy-env-secret" }),
+    );
+  });
+
+  it("still requires credential headers when AUTH_MODE=gateway is set explicitly", async () => {
+    resetEnv();
+    process.env.AUTH_MODE = "gateway";
+    process.env.DATTO_API_KEY = ENV_API_KEY;
+    process.env.DATTO_API_SECRET = ENV_API_SECRET;
+    captureStderr();
+    mockExit();
+    const { port } = await listen();
+
+    const response = await sendHttp({
+      port,
+      method: "POST",
+      path: "/mcp",
+      headers: mcpHeaders(),
+      body: sitesCall,
+    });
+
+    expect(response.status).toBe(401);
+    expect(response.body).toContain("Missing credentials");
+    expect(dattoClientMock).not.toHaveBeenCalled();
   });
 });
 
