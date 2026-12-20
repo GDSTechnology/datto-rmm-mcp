@@ -22,9 +22,9 @@ import { ALERT_CARD_HTML } from "../src/generated/alert-card-html.js";
 
 const mockAlertsGet = vi.fn();
 
-vi.mock("@wyre-ai/node-datto-rmm", async (importOriginal) => {
+vi.mock("@gdstechnology/node-datto-rmm", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("@wyre-ai/node-datto-rmm")>();
+    await importOriginal<typeof import("@gdstechnology/node-datto-rmm")>();
   return {
     ...actual,
     DattoRmmClient: class {

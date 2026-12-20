@@ -11,6 +11,6 @@ import { configDefaults, defineConfig } from "vitest/config";
 // TEST_PORT (47006) → intermittent EADDRINUSE / ECONNRESET failures.
 export default defineConfig({
   test: {
-    exclude: [...configDefaults.exclude, "**/dist/**"],
+    exclude: [...configDefaults.exclude, "**/dist/**", "packages/**"],
   },
 });

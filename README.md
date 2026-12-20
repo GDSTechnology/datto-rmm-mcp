@@ -4,22 +4,22 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 
 ## One-Click Deployment
 
-> [!IMPORTANT]
-> **Before you click:** this server depends on `@wyre-ai/node-datto-rmm`,
-> which is hosted on the **GitHub Packages** npm registry. GitHub Packages has no
-> anonymous access — even though the package is public, every `npm install` needs a
-> token. The cloud builder runs `npm install` for you, so you must give it one, or
-> the build fails with `npm error 401 Unauthorized ... npm.pkg.github.com`.
+> [!NOTE]
+> **GDS Technology fork.** This is GDSTechnology/datto-rmm-mcp, our own copy of
+> [WYRE-AI/datto-rmm-mcp](https://github.com/WYRE-AI/datto-rmm-mcp) (Apache-2.0),
+> based on the upstream commit kvm1 ran (`359e450`) plus upstream's later security fixes.
+> How it differs from upstream is in [CHANGELOG.GDS.md](CHANGELOG.GDS.md). In short:
 >
-> 1. Create a GitHub **Personal Access Token** with the `read:packages` scope
->    ([classic token](https://github.com/settings/tokens/new?scopes=read:packages&description=datto-rmm-mcp%20deploy)).
->    Any GitHub account works — you do **not** need to be a member of the
->    `wyre-technology` org to read its public packages.
-> 2. Add it as a build variable when prompted by the deploy flow:
->    - **Cloudflare Workers** → set a build variable named **`NODE_AUTH_TOKEN`** to your PAT
->      (Workers → Settings → Build → Variables and Secrets).
->    - **DigitalOcean App Platform** → set an encrypted env var named **`GITHUB_TOKEN`**
->      with scope **Build Time** to your PAT (the `.do/deploy.template.yaml` already declares it).
+> - **No private registry.** The Datto RMM client is vendored as the workspace package
+>   [`packages/node-datto-rmm`](packages/node-datto-rmm) (from WYRE-AI/node-datto-rmm v1.1.0,
+>   Apache-2.0), so `npm ci` and `docker build` need only the public npm registry and no token.
+> - **S2S is conditional.** With `CONDUIT_S2S_SECRET` set, every `/mcp` request must carry a
+>   valid `X-Gateway-S2S: t=<unix>,v1=<hex>` header (HMAC-SHA256), as upstream. With it unset,
+>   the server runs without S2S (`AUTH_MODE=env`, `MCP_HTTP_HOST=0.0.0.0` allowed) and logs a
+>   warning at startup. Bind the host port to `127.0.0.1` in that case.
+> - **Image:** `ghcr.io/gdstechnology/datto-rmm-mcp`, built with `scripts/build-image.sh`.
+>
+> The one-click deploy buttons below point at upstream and are kept for reference only.
 
 [![Deploy to DO](https://www.deploytodo.com/do-btn-blue.svg)](https://cloud.digitalocean.com/apps/new?repo=https://github.com/WYRE-AI/datto-rmm-mcp/tree/main)
 
@@ -70,20 +70,14 @@ forged or made to corrupt the name.
 
 ### Local Development
 
-This server's `@wyre-technology/*` dependencies live on the **GitHub Packages** npm
-registry, which requires a token even for public packages. Authenticate once, then install:
+All dependencies come from the public npm registry; the Datto RMM client is the
+workspace package `packages/node-datto-rmm`, built first by `npm run build`:
 
 ```bash
-# Authenticate npm to GitHub Packages (token needs the read:packages scope)
-export NODE_AUTH_TOKEN=$(gh auth token)   # or a PAT with read:packages
-
-npm install
+npm ci
 npm run build
 npm start
 ```
-
-The repo's `.npmrc` already points the `@wyre-technology` scope at GitHub Packages and
-reads the token from `NODE_AUTH_TOKEN`, so no further config is needed.
 
 ## Configuration
 
@@ -157,14 +151,12 @@ The image is public and pulls anonymously, so this path needs no GitHub token at
 
 ### Build from source
 
-The build installs `@wyre-ai/node-datto-rmm` from GitHub Packages, which
-requires a token even though the package is public (see
-[One-Click Deployment](#one-click-deployment)). The `Dockerfile` takes it as the
-`GITHUB_TOKEN` build arg — omit it and the build fails at `npm ci` with
-`npm error 401 Unauthorized ... npm.pkg.github.com`:
+No token is needed. For a traceable image (version, commit and build date baked in,
+tagged `:<version>` and `:<short-sha>`), use `scripts/build-image.sh`, which refuses a
+dirty tree. A plain build works too:
 
 ```bash
-docker build --build-arg GITHUB_TOKEN=$(gh auth token) -t datto-rmm-mcp .
+docker build --platform linux/amd64 -t datto-rmm-mcp .
 
 docker run -p 8080:8080 \
   -e DATTO_API_KEY=xxx \

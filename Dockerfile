@@ -1,47 +1,39 @@
-# Multi-stage build for efficient container size
-FROM node:26-alpine AS builder
+# Multi-stage build for efficient container size.
+# GDS fork: every dependency comes from the public npm registry. The Datto RMM
+# client is vendored as the workspace package packages/node-datto-rmm (built
+# here), so no GitHub Packages token is needed. See CHANGELOG.GDS.md.
+FROM node:26.15.1-alpine AS builder
 
 # Build arguments
 ARG VERSION="unknown"
 ARG COMMIT_SHA="unknown"
 ARG BUILD_DATE="unknown"
-ARG GITHUB_TOKEN
 
 # Set working directory
 WORKDIR /app
 
-# Copy package files
+# Copy package files (root + workspace packages) so `npm ci` can be cached
 COPY package*.json ./
+COPY packages/node-datto-rmm/package.json ./packages/node-datto-rmm/
 
-# Install dependencies with GitHub Packages auth. A temporary .npmrc carries the
-# token (passed via the GITHUB_TOKEN build arg) so npm can read the private
-# @wyre-technology/* package, then it is removed so the token is never baked
-# into the image. This ARG-based approach works with one-click build platforms
-# (DigitalOcean App Platform) that inject build-time env vars but do not support
-# BuildKit `--mount=type=secret`.
-RUN echo "@wyre-ai:registry=https://npm.pkg.github.com" > .npmrc && \
-    echo "@wyre-technology:registry=https://npm.pkg.github.com" >> .npmrc && \
-    echo "//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}" >> .npmrc && \
-    npm ci --ignore-scripts && \
-    npm audit signatures && \
-    rm -f .npmrc
+RUN npm ci --ignore-scripts && \
+    npm audit signatures
 
 # Copy source code
 COPY . .
 
-# Build the application
+# Build the vendored client, then the server
 RUN npm run build
 
-# Prune dev dependencies in builder stage (re-write the temporary .npmrc so npm
-# can re-resolve registry metadata if needed, then remove it again)
-RUN echo "@wyre-ai:registry=https://npm.pkg.github.com" > .npmrc && \
-    echo "@wyre-technology:registry=https://npm.pkg.github.com" >> .npmrc && \
-    echo "//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}" >> .npmrc && \
-    npm prune --omit=dev && \
-    rm -f .npmrc
+# Prune dev dependencies in builder stage
+RUN npm prune --omit=dev
 
 # Production stage
-FROM node:26-alpine AS production
+FROM node:26.15.1-alpine AS production
+
+# Pull patched busybox (1.38.0-r13+) for CVE-2026-124747, CVE-2026-38753,
+# CVE-2026-38755 and CVE-2025-60876 (upstream #123)
+RUN apk upgrade --no-cache busybox busybox-binsh
 
 # Create a non-root user for security
 RUN addgroup -g 1001 -S datto && \
@@ -54,6 +46,10 @@ WORKDIR /app
 COPY package*.json ./
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules ./node_modules
+# node_modules/@gdstechnology/node-datto-rmm is a workspace symlink to here
+COPY --from=builder /app/packages/node-datto-rmm/package.json ./packages/node-datto-rmm/
+COPY --from=builder /app/packages/node-datto-rmm/dist ./packages/node-datto-rmm/dist
+COPY --from=builder /app/packages/node-datto-rmm/LICENSE ./packages/node-datto-rmm/
 
 # Clean npm cache
 RUN npm cache clean --force
@@ -75,6 +71,10 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 ENV NODE_ENV=production
 ENV MCP_TRANSPORT=http
 ENV MCP_HTTP_PORT=8080
+# All interfaces inside the container. With CONDUIT_S2S_SECRET unset (how kvm1
+# runs it) the server starts without S2S enforcement and logs a warning; keep the
+# host port bound to 127.0.0.1. With the secret set, every /mcp request must carry
+# a valid X-Gateway-S2S header.
 ENV MCP_HTTP_HOST=0.0.0.0
 # Default to env mode for backward compatibility; set to 'gateway' for hosted deployment
 ENV AUTH_MODE=env
@@ -88,7 +88,7 @@ ARG COMMIT_SHA="unknown"
 ARG BUILD_DATE="unknown"
 
 # OCI labels for metadata
-LABEL maintainer="engineering@wyre.ai"
+LABEL maintainer="GDS Technology"
 LABEL version="${VERSION}"
 LABEL description="Datto RMM MCP Server - Model Context Protocol server for Datto RMM"
 LABEL org.opencontainers.image.title="datto-rmm-mcp"
@@ -96,9 +96,9 @@ LABEL org.opencontainers.image.description="Model Context Protocol server for Da
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.created="${BUILD_DATE}"
 LABEL org.opencontainers.image.revision="${COMMIT_SHA}"
-LABEL org.opencontainers.image.source="https://github.com/WYRE-AI/datto-rmm-mcp"
-LABEL org.opencontainers.image.documentation="https://github.com/WYRE-AI/datto-rmm-mcp/blob/main/README.md"
-LABEL org.opencontainers.image.url="https://github.com/WYRE-AI/datto-rmm-mcp/pkgs/container/datto-rmm-mcp"
-LABEL org.opencontainers.image.vendor="Wyre Technology"
+LABEL org.opencontainers.image.source="https://github.com/GDSTechnology/datto-rmm-mcp"
+LABEL org.opencontainers.image.documentation="https://github.com/GDSTechnology/datto-rmm-mcp/blob/main/README.md"
+LABEL org.opencontainers.image.url="https://github.com/GDSTechnology/datto-rmm-mcp"
+LABEL org.opencontainers.image.vendor="GDS Technology (fork of Wyre Technology datto-rmm-mcp)"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
-LABEL io.modelcontextprotocol.server.name="io.github.WYRE-AI/datto-rmm-mcp"
+LABEL io.modelcontextprotocol.server.name="io.github.GDSTechnology/datto-rmm-mcp"

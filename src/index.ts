@@ -152,6 +152,17 @@ async function startHttpTransport(): Promise<void> {
       console.error(`Datto RMM MCP server listening on http://${host}:${port}/mcp`);
       console.error(`Health check available at http://${host}:${port}/health`);
       console.error(`Authentication mode: ${isGatewayMode ? "gateway (header-based)" : "env (environment variables)"}`);
+      if (S2S_SECRET) {
+        console.error("S2S enforcement: ON (every /mcp request must carry a valid X-Gateway-S2S header)");
+      } else {
+        // GDS fork: S2S is conditional. kvm1's callers (n8n, the OpenAI tunnel
+        // client) cannot sign X-Gateway-S2S, so the image runs without the
+        // secret and its host port is bound to 127.0.0.1 only.
+        console.error(
+          `WARNING: CONDUIT_S2S_SECRET is not set, so S2S enforcement is OFF: /mcp accepts unsigned requests on ${host}:${port}. ` +
+            "Keep this port reachable only from trusted callers (bind it to 127.0.0.1 on the host), or set CONDUIT_S2S_SECRET to require signed requests."
+        );
+      }
       resolve();
     });
   });
