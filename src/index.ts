@@ -5,6 +5,18 @@
  * This MCP server provides tools for interacting with Datto RMM API.
  * It accepts credentials via environment variables from the MCP Gateway.
  * Supports both stdio (default) and HTTP (StreamableHTTP) transports.
+ *
+ * HTTP S2S authentication (GDS fork: conditional, see CHANGELOG.GDS.md):
+ * - CONDUIT_S2S_SECRET set: enforced exactly as upstream. A known
+ *   placeholder refuses to start, and every /mcp request must carry a valid
+ *   X-Gateway-S2S header before any credential is read.
+ * - CONDUIT_S2S_SECRET unset or empty: the server starts, logs one WARNING
+ *   and does not check X-Gateway-S2S. Keep the host port reachable only by
+ *   trusted callers (bind it to 127.0.0.1 on the host).
+ * Either way the listener binds MCP_HTTP_HOST (default 0.0.0.0) and an
+ * explicit AUTH_MODE wins (default env). Gateway mode never falls back to
+ * DATTO_* env credentials. /health stays unauthenticated. stdio does not
+ * use S2S auth.
  */
 
 import { createServer, IncomingMessage, ServerResponse, Server as HttpServer } from "node:http";
@@ -19,7 +31,51 @@ import {
 import { runWithServerRef, bindServerRef } from "./utils/server-ref.js";
 import { verifyS2sHeader, S2S_HEADER } from "./s2s-verify.js";
 
-const S2S_SECRET = process.env.CONDUIT_S2S_SECRET || "";
+/**
+ * Public example values. A copied placeholder must not verify as a real
+ * secret and must not boot the HTTP server.
+ */
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  "replace-with-a-real-secret",
+  "your-s2s-secret",
+  "your-secret",
+  "changeme",
+  "change-me",
+  "placeholder",
+  "secret",
+  "example",
+  "replace-me",
+  "s2s-secret",
+]);
+
+const PLACEHOLDER_S2S_SECRET_ERROR =
+  "Refusing to start HTTP transport: CONDUIT_S2S_SECRET is a known placeholder. " +
+  "Generate a secret with `openssl rand -hex 32` and set CONDUIT_S2S_SECRET to that value.";
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Secret for X-Gateway-S2S on /mcp. Read at HTTP startup, not module load.
+ * A known placeholder is refused, as upstream: the process exits. Unset or
+ * empty returns "" and S2S enforcement is off (GDS fork: conditional S2S);
+ * startHttpTransport logs one WARNING for that case. The secret value is
+ * never written to logs.
+ */
+function resolveHttpS2sSecret(): string {
+  const secret = (process.env.CONDUIT_S2S_SECRET ?? "").trim();
+  if (secret && KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase())) {
+    console.error(PLACEHOLDER_S2S_SECRET_ERROR);
+    process.exit(1);
+  }
+  return secret;
+}
+
+/** Bind address: MCP_HTTP_HOST, else 0.0.0.0, with or without a secret. */
+function resolveHttpBindHost(): string {
+  return (process.env.MCP_HTTP_HOST ?? "").trim() || "0.0.0.0";
+}
 
 // ---------------------------------------------------------------------------
 // Transport: stdio (default)
@@ -42,9 +98,10 @@ async function startStdioTransport(): Promise<void> {
 
 let httpServer: HttpServer | undefined;
 
-async function startHttpTransport(): Promise<void> {
+export async function startHttpTransport(): Promise<HttpServer> {
+  const s2sSecret = resolveHttpS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
-  const host = process.env.MCP_HTTP_HOST || "0.0.0.0";
+  const host = resolveHttpBindHost();
   const authMode = process.env.AUTH_MODE || "env";
   const isGatewayMode = authMode === "gateway";
 
@@ -65,7 +122,9 @@ async function startHttpTransport(): Promise<void> {
 
     // MCP endpoint — stateless: fresh server + transport per request
     if (url.pathname === "/mcp") {
-      if (S2S_SECRET && !verifyS2sHeader(req.headers[S2S_HEADER] as string | undefined, S2S_SECRET)) {
+      // Empty s2sSecret means CONDUIT_S2S_SECRET is unset (GDS: conditional S2S).
+      // A configured secret is always enforced, before credential extraction.
+      if (s2sSecret && !verifyS2sHeader(headerValue(req.headers[S2S_HEADER]), s2sSecret)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -86,18 +145,20 @@ async function startHttpTransport(): Promise<void> {
         return;
       }
 
-      // In gateway mode, extract credentials from headers and pass directly
-      // to avoid process.env race conditions under concurrent load
+      // In gateway mode, credentials must arrive on this request. Do not
+      // fall through to DATTO_* / X_API_* in process.env: that is not
+      // request-scoped and would let any caller who reached this process
+      // use the container's vendor credentials (CWE-306).
       let gatewayCredentials: DattoCredentials | undefined;
       if (isGatewayMode) {
         const { creds, error } = resolveGatewayCredentials(
-          (name) => req.headers[name] as string | undefined
+          (name) => headerValue(req.headers[name])
         );
-        if (error) {
+        if (error || !creds) {
           res.writeHead(401, { "Content-Type": "application/json" });
           res.end(JSON.stringify({
             error: "Missing credentials",
-            message: error,
+            message: error ?? "Gateway mode requires X-Datto-API-Key and X-Datto-API-Secret headers",
             required: ["X-Datto-API-Key", "X-Datto-API-Secret"],
           }));
           return;
@@ -147,12 +208,15 @@ async function startHttpTransport(): Promise<void> {
     res.end(JSON.stringify({ error: "Not found", endpoints: ["/mcp", "/health"] }));
   });
 
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => reject(err);
+    httpServer!.once("error", onError);
     httpServer!.listen(port, host, () => {
+      httpServer!.off("error", onError);
       console.error(`Datto RMM MCP server listening on http://${host}:${port}/mcp`);
       console.error(`Health check available at http://${host}:${port}/health`);
       console.error(`Authentication mode: ${isGatewayMode ? "gateway (header-based)" : "env (environment variables)"}`);
-      if (S2S_SECRET) {
+      if (s2sSecret) {
         console.error("S2S enforcement: ON (every /mcp request must carry a valid X-Gateway-S2S header)");
       } else {
         // GDS fork: S2S is conditional. kvm1's callers (n8n, the OpenAI tunnel
@@ -166,6 +230,8 @@ async function startHttpTransport(): Promise<void> {
       resolve();
     });
   });
+
+  return httpServer!;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,4 +269,8 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(console.error);
+// Vitest imports this module to call startHttpTransport. Skip the CLI
+// entrypoint there. `node dist/index.js` still starts stdio or HTTP.
+if (process.env.VITEST !== "true") {
+  main().catch(console.error);
+}

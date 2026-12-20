@@ -6,7 +6,52 @@ This file records how GDSTechnology/datto-rmm-mcp diverges from upstream
 
 ---
 
-## Unreleased — 2026-12-20 — Peel: our own image, no private registry, conditional S2S
+## Unreleased — 2026-12-20 — Track upstream main (b540bb9), S2S stays conditional
+
+- **Why:** GDS wants upstream's later work (new tools, the site patches fix, fail-closed S2S when a
+  secret is configured) without losing the peel. `upstream/main` is merged into
+  `gds/peel-2026-12` (a merge, not a rebase, so both histories are kept).
+- **Upstream base:** WYRE-AI/datto-rmm-mcp `main` at `b540bb9` (2026-12-18). Upstream PRs now
+  included on top of `359e450`:
+  - #95 fail-closed S2S auth for HTTP MCP (CWE-306) — taken with one change, see below
+  - #99 docs: remove the Smithery hosted install (`smithery.yaml` deleted)
+  - #101 `datto_list_device_jobs` (find job UIDs for a device via the activity log)
+  - #107 site patches route fix (WYREAI-805) and `datto_set_device_udf` (WYREAI-745)
+  - #118 / #119 Node 26 (`engines.node >=22`), #120 cross-spawn and zod, #123 busybox
+    (#118–#123 were already applied in the peel; the merge now records them as upstream's)
+- **Tools:** 18 → 20. Added `datto_list_device_jobs` (read-only) and `datto_set_device_udf`
+  (write: sets udf1–udf300 on one device). No tool removed or renamed.
+- **Authentication (conditional S2S, kept):** upstream #95 makes HTTP refuse to start without
+  `CONDUIT_S2S_SECRET` and adds `MCP_ALLOW_INSECURE_DEV=1`, a loopback-only bypass. kvm1 runs
+  `AUTH_MODE=env` with no secret and callers that cannot sign, so this fork keeps S2S conditional:
+  - Secret set: upstream's code as is — the known-placeholder refusal (`changeme`,
+    `your-s2s-secret`, …), `verifyS2sHeader` before any credential is read, `MCP_HTTP_HOST`
+    honored, default `0.0.0.0`.
+  - Secret unset or empty (or whitespace): starts with one `WARNING` line, no S2S check, binds
+    `MCP_HTTP_HOST` (default `0.0.0.0`).
+  - `MCP_ALLOW_INSECURE_DEV` and its loopback forcing are removed; the variable is ignored.
+  - An explicit `AUTH_MODE` always wins (default `env`). Upstream's gateway-mode hardening is
+    kept: `AUTH_MODE=gateway` requires `X-Datto-API-Key` / `X-Datto-API-Secret` on each request
+    and never falls back to `DATTO_*` env credentials.
+  - `src/__tests__/http-fail-closed.test.ts` is adapted: the empty-secret and insecure-dev
+    refusals are replaced by tests for the conditional behaviour (start + one WARNING, 0.0.0.0,
+    unsigned env-mode request served, explicit gateway mode still 401 without headers).
+- **Vendored client unchanged:** upstream `main` still depends on `node-datto-rmm ^1.1.0`, and the
+  new tools use only `devices.setUdf` (present in v1.1.0) and a direct `/v2/activity-logs` call,
+  so `packages/node-datto-rmm` stays at WYRE-AI/node-datto-rmm `v1.1.0` (`5f7dab8`). The new files'
+  imports point at `@gdstechnology/node-datto-rmm`. No `@wyre*` package and no
+  `npm.pkg.github.com` in package.json, the lockfile, the Dockerfile or `.npmrc` (absent).
+- **Lockfile:** regenerated with `npm install --package-lock-only` in `node:26.15.1-alpine`
+  (only `engines.node` changed). `npm audit --omit=dev`: 0 vulnerabilities.
+- **Image:** unchanged from the peel — `node:26.15.1-alpine`, non-root `USER datto`, busybox
+  upgrade, healthcheck.
+- **Docs:** README and `.env.example` describe the conditional S2S; `MCP_ALLOW_INSECURE_DEV` is
+  gone from both. The compose file is upstream's (gateway mode, needs a secret, loopback publish);
+  kvm1 uses its own compose.
+
+---
+
+## 2026-12-20 — Peel: our own image, no private registry, conditional S2S (superseded base: see above)
 
 - **Why:** GDS stops running vendor (WYRE) MCP images and waiting on WYRE for fixes. kvm1 ran
   `ghcr.io/wyre-ai/datto-rmm-mcp@sha256:03a2e8419a3d…` (18 tools), built from upstream commit

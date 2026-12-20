@@ -14,10 +14,10 @@
  * here. This function doesn't need to know that; it just checks whatever
  * secret it's handed.
  *
- * Empty secret => always returns false. The caller is expected to treat an
- * empty CONDUIT_S2S_SECRET as "S2S enforcement disabled" (dark-by-default,
- * matches the dormant/pre-provisioning state) rather than calling this at
- * all — see the enforcement check in index.ts.
+ * Empty secret => always returns false. The HTTP transport refuses to start
+ * when CONDUIT_S2S_SECRET is a known placeholder. In this GDS fork an
+ * unset or empty secret means S2S enforcement is off: index.ts logs a
+ * WARNING and does not call this function (see CHANGELOG.GDS.md).
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 

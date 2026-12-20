@@ -7,16 +7,18 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 > [!NOTE]
 > **GDS Technology fork.** This is GDSTechnology/datto-rmm-mcp, our own copy of
 > [WYRE-AI/datto-rmm-mcp](https://github.com/WYRE-AI/datto-rmm-mcp) (Apache-2.0),
-> based on the upstream commit kvm1 ran (`359e450`) plus upstream's later security fixes.
+> tracking upstream `main` as of `b540bb9` (it includes #95, #99, #101, #107, #118, #119,
+> #120 and #123, so the new tools `datto_list_device_jobs` and `datto_set_device_udf`).
 > How it differs from upstream is in [CHANGELOG.GDS.md](CHANGELOG.GDS.md). In short:
 >
 > - **No private registry.** The Datto RMM client is vendored as the workspace package
 >   [`packages/node-datto-rmm`](packages/node-datto-rmm) (from WYRE-AI/node-datto-rmm v1.1.0,
 >   Apache-2.0), so `npm ci` and `docker build` need only the public npm registry and no token.
 > - **S2S is conditional.** With `CONDUIT_S2S_SECRET` set, every `/mcp` request must carry a
->   valid `X-Gateway-S2S: t=<unix>,v1=<hex>` header (HMAC-SHA256), as upstream. With it unset,
->   the server runs without S2S (`AUTH_MODE=env`, `MCP_HTTP_HOST=0.0.0.0` allowed) and logs a
->   warning at startup. Bind the host port to `127.0.0.1` in that case.
+>   valid `X-Gateway-S2S: t=<unix>,v1=<hex>` header (HMAC-SHA256) and a known placeholder
+>   refuses to start, as upstream (#95). With it unset or empty, the server starts without S2S,
+>   binds `MCP_HTTP_HOST` (default `0.0.0.0`) and logs one warning. Upstream's
+>   `MCP_ALLOW_INSECURE_DEV` is not used. Bind the host port to `127.0.0.1` in that case.
 > - **Image:** `ghcr.io/gdstechnology/datto-rmm-mcp`, built with `scripts/build-image.sh`.
 >
 > The one-click deploy buttons below point at upstream and are kept for reference only.
@@ -46,6 +48,8 @@ MCP server for Datto RMM, enabling Claude to interact with your Datto RMM accoun
 ### Via MCP Gateway (Recommended)
 
 This server is designed to work with the [MCP Gateway](https://github.com/wyre-technology/mcp-gateway) which handles authentication and credential management.
+
+On HTTP, the gateway proves it is the caller with `X-Gateway-S2S`. The value is `t=<unix seconds>,v1=<hex hmac-sha256>`. The MAC is HMAC-SHA256 over the ASCII string `t=<unix seconds>` (the same prefix that appears in the header), keyed with `CONDUIT_S2S_SECRET`. The timestamp must be within 300 seconds of the server clock. A missing or invalid header is `401`. The secret is never written to logs.
 
 #### Attributing jobs to the end user
 
@@ -81,15 +85,28 @@ npm start
 
 ## Configuration
 
-The server accepts credentials via environment variables:
+Copy [`.env.example`](.env.example). Stdio and `AUTH_MODE=env` read vendor credentials from the environment. Gateway mode does not.
 
-| Variable | Description |
-|----------|-------------|
-| `DATTO_API_KEY` | Your Datto RMM API key |
-| `DATTO_API_SECRET` | Your Datto RMM API secret |
-| `DATTO_PLATFORM` | API platform: `pinotage`, `merlot`, `concord`, `vidal`, `zinfandel`, or `syrah` (default: `concord`) |
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `DATTO_API_KEY` | For stdio and `AUTH_MODE=env` | Datto RMM API key |
+| `DATTO_API_SECRET` | For stdio and `AUTH_MODE=env` | Datto RMM API secret |
+| `DATTO_PLATFORM` | No | API platform: `pinotage`, `merlot`, `concord` (default), `vidal`, `zinfandel`, or `syrah` |
+| `MCP_TRANSPORT` | No | `stdio` (default) or `http` |
+| `AUTH_MODE` | No | `env` (image default) or `gateway` (Compose default). Gateway mode requires `X-Datto-API-Key` and `X-Datto-API-Secret` on each `/mcp` request and never falls back to `DATTO_*`. `env` uses those variables only after S2S auth succeeds (when S2S is on). |
+| `CONDUIT_S2S_SECRET` | No (GDS fork) | Service-to-service secret. **Set:** every `/mcp` request needs a valid `X-Gateway-S2S`, and the HTTP server logs an error and exits non-zero when the value is a known placeholder (`changeme`, `placeholder`, `your-s2s-secret`, `replace-with-a-real-secret`, and the other example values in code). **Unset or empty:** HTTP starts with one `WARNING` and no S2S check; keep the port reachable only by trusted callers. The gateway-mode Compose service will not start without it. Never commit a real value. Generate one with `openssl rand -hex 32`. |
+| `MCP_HTTP_HOST` | No | Bind address when `MCP_TRANSPORT=http`, honored with or without `CONDUIT_S2S_SECRET`. Defaults to `0.0.0.0`. The container image sets `0.0.0.0`. |
+| `MCP_HTTP_PORT` | No | HTTP port. Defaults to `8080`. |
 
-When used with the MCP Gateway, credentials are injected via `X_API_KEY` and `X_API_SECRET` environment variables.
+`/health` stays unauthenticated and does not read credentials. The stdio transport does not use `CONDUIT_S2S_SECRET`.
+
+When used with the MCP Gateway in single-tenant `AUTH_MODE=env`, credentials may also be injected via `X_API_KEY` and `X_API_SECRET` environment variables. That path still requires a valid `X-Gateway-S2S` header on HTTP when `CONDUIT_S2S_SECRET` is set.
+
+### HTTP authentication
+
+With `MCP_TRANSPORT=http` and `CONDUIT_S2S_SECRET` set, every `/mcp` request must include `X-Gateway-S2S: t=<unix seconds>,v1=<hex hmac-sha256 of the string t=...>`. A missing or invalid header returns 401 before any vendor credential is read.
+
+In `AUTH_MODE=gateway`, `/mcp` also requires `X-Datto-API-Key` and `X-Datto-API-Secret` (`X-Datto-Platform` is optional). Those headers are the only credential source for that request. A request missing them returns 401 and does not fall back to `DATTO_API_KEY` / `DATTO_API_SECRET`.
 
 ### Platform Selection
 
@@ -129,25 +146,47 @@ run anything are never annotated as read-only.
 | `datto_get_job_results` | Get a quick job's result for a specific device | Yes |
 | `datto_get_job_stdout` | Get a quick job's captured stdout for a specific device | Yes |
 | `datto_get_job_stderr` | Get a quick job's captured stderr for a specific device | Yes |
+| `datto_list_device_jobs` | List recent job runs on a device (newest first, optional date window and name filter) to find a job UID for the job tools above. Needs the API user's Audit: View permission | Yes |
 | `datto_get_device_audit` | Get device audit data (full or software only) | Yes |
 | `datto_get_device_patches` | Get Windows patch installation status for a device | Yes |
 | `datto_get_site_patches` | Get Windows patch installation status across all devices in a site | Yes |
+| `datto_set_device_udf` | Set user-defined fields (udf1-udf300) on a device | No |
 
 ## Docker
 
 ### Use the prebuilt image (no build, no token)
 
+The image listens on `0.0.0.0` inside the container (`MCP_HTTP_HOST`) and defaults to `AUTH_MODE=env`. Publish the port on loopback. Pass `CONDUIT_S2S_SECRET` to require signed requests; a known placeholder refuses to start. Without it (GDS fork) HTTP starts with one warning and no S2S check. This fork's image is `ghcr.io/gdstechnology/datto-rmm-mcp`; the commands below still show upstream's.
+
 ```bash
 docker pull ghcr.io/wyre-ai/datto-rmm-mcp:latest
 
-docker run -p 8080:8080 \
+docker run \
+  -e CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" \
   -e DATTO_API_KEY=xxx \
   -e DATTO_API_SECRET=xxx \
   -e DATTO_PLATFORM=concord \
+  -p 127.0.0.1:8080:8080 \
   ghcr.io/wyre-ai/datto-rmm-mcp:latest
 ```
 
 The image is public and pulls anonymously, so this path needs no GitHub token at all.
+
+Gateway mode does not read those vendor variables. Credentials arrive on each request, and the request must also carry `X-Gateway-S2S` signed with `CONDUIT_S2S_SECRET`:
+
+```bash
+docker run \
+  -e CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" \
+  -e AUTH_MODE=gateway \
+  -p 127.0.0.1:8080:8080 \
+  ghcr.io/wyre-ai/datto-rmm-mcp:latest
+```
+
+Compose refuses to start when `CONDUIT_S2S_SECRET` is unset, sets `AUTH_MODE=gateway`, does not inject `DATTO_API_KEY` or `DATTO_API_SECRET`, and publishes `127.0.0.1:8080:8080`:
+
+```bash
+CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" docker compose up
+```
 
 ### Build from source
 
@@ -158,19 +197,25 @@ dirty tree. A plain build works too:
 ```bash
 docker build --platform linux/amd64 -t datto-rmm-mcp .
 
-docker run -p 8080:8080 \
+docker run \
+  -e CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" \
   -e DATTO_API_KEY=xxx \
   -e DATTO_API_SECRET=xxx \
   -e DATTO_PLATFORM=concord \
+  -p 127.0.0.1:8080:8080 \
   datto-rmm-mcp
 ```
 
-The token is written to a temporary `.npmrc` that is deleted in the same layer, so
-it is never baked into the image.
-
 > [!NOTE]
-> The image defaults to `MCP_TRANSPORT=http` on port 8080, so `-p 8080:8080` is
-> required to reach it. Health check: `curl http://localhost:8080/health`.
+> The image defaults to `MCP_TRANSPORT=http` on port 8080. Publish it on loopback
+> (`-p 127.0.0.1:8080:8080`) unless a proxy sits in front. Health check:
+> `curl http://127.0.0.1:8080/health` (no credentials).
+
+Local HTTP without a secret (GDS fork) starts with one warning and no S2S check. Bind it to loopback:
+
+```bash
+MCP_TRANSPORT=http MCP_HTTP_HOST=127.0.0.1 npm start
+```
 
 ## License
 
