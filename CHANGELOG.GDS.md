@@ -43,8 +43,11 @@ This file records how GDSTechnology/datto-rmm-mcp diverges from upstream
   `npm.pkg.github.com` in package.json, the lockfile, the Dockerfile or `.npmrc` (absent).
 - **Lockfile:** regenerated with `npm install --package-lock-only` in `node:26.15.1-alpine`
   (only `engines.node` changed). `npm audit --omit=dev`: 0 vulnerabilities.
-- **Image:** unchanged from the peel — `node:26.15.1-alpine`, non-root `USER datto`, busybox
-  upgrade, healthcheck.
+- **Image:** as in the peel — `node:26.15.1-alpine`, non-root `USER datto`, busybox
+  upgrade, healthcheck. Fix: the healthcheck now calls `http://127.0.0.1:8080/health`. With
+  `localhost`, busybox wget in node:26 alpine tried `::1` only, so the container never became
+  healthy (the peel image `:1ec38da` and upstream have the same bug; the server binds IPv4
+  `0.0.0.0`).
 - **Docs:** README and `.env.example` describe the conditional S2S; `MCP_ALLOW_INSECURE_DEV` is
   gone from both. The compose file is upstream's (gateway mode, needs a secret, loopback publish);
   kvm1 uses its own compose.
